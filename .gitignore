@@ -77,3 +77,5 @@ scratch3.py
 *.fdb_latexmk
 *.fls
 *.synctex.gz
+*node_modules
+*.next

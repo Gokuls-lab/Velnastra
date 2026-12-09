@@ -323,7 +323,7 @@ function renderResult() {
     info.append(icon(learning.status === "learned" ? "plus" : learning.status === "error" ? "info" : "layers"));
     const copy = el("div");
     const titles = {learned: "Attack context learned", already_known: "Attack context already stored", not_applicable: "No attack signature added", error: "Learning did not complete"};
-    const descriptions = {learned: "The full classified input is saved in Qdrant.", already_known: "This exact context already has a stored record.", not_applicable: "Benign inputs do not become attack signatures.", error: learning.reason || "The verdict stands. Review the storage error."};
+    const descriptions = {learned: "The full classified input is saved in Qdrant.", already_known: "A matching malicious record already exists in Qdrant.", not_applicable: "Benign inputs do not become attack signatures.", error: learning.reason || "The verdict stands. Review the storage error."};
     copy.append(el("strong", "", titles[learning.status] || "Learning status unavailable"), el("small", "", descriptions[learning.status] || "No learning outcome was reported."));
     info.append(copy); detail.append(info);
     if (learning.signature_id) detail.append(el("div", "learning-id", "RECORD " + learning.signature_id));

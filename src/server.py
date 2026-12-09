@@ -3,12 +3,14 @@ import sys
 import threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from src.config import (
     FIREWALL_HOST, FIREWALL_PORT, MAX_HISTORY_TURNS,
-    MAX_REQUEST_BYTES, MAX_PENDING_EVALUATIONS, COLLECTION_NAME,
+    MAX_REQUEST_BYTES, MAX_PENDING_EVALUATIONS, COLLECTION_NAME, OLLAMA_MODEL,
 )
 from src.firewall_core import check_user_input, valid_history
+from src.chat import get_chat_mode, handle_chat, set_chat_mode
+from src import chat_store
 import time
 from src.analytics import log_request, get_analytics_stats, get_recent_requests
 
@@ -97,6 +99,31 @@ def make_handler(model, client, llm):
                     "limits":{"history_turns":MAX_HISTORY_TURNS,"request_bytes":MAX_REQUEST_BYTES},
                 })
                 return
+            if path == "/chat/health":
+                try:
+                    vectors_ready = bool(client.collection_exists(COLLECTION_NAME))
+                except Exception:
+                    vectors_ready = False
+                ready = llm is not None and vectors_ready
+                self._send_json(200 if ready else 503, {
+                    "status":"ready" if ready else "offline",
+                    "model":OLLAMA_MODEL,
+                    "mode":get_chat_mode(),
+                    "classifier":llm is not None,
+                    "vector_store":vectors_ready,
+                })
+                return
+            if path.startswith("/conversations/"):
+                conversation_id = unquote(path[len("/conversations/"):])
+                if not conversation_id or "/" in conversation_id or len(conversation_id) > 128:
+                    self._send_json(404, {"detail":"Conversation not found"})
+                    return
+                try:
+                    self._send_json(200, chat_store.get_conversation(conversation_id))
+                except Exception as exc:
+                    print(f"Conversation read failed: {exc}", file=sys.stderr)
+                    self._send_json(503, {"detail":"Conversation store unavailable"})
+                return
             if path == "/api/activity":
                 try:
                     self._send_json(200, {"requests":get_recent_requests(), "limit":30})
@@ -117,7 +144,8 @@ def make_handler(model, client, llm):
             if not self._allowed_request():
                 self._send_json(403, {"status":"ERROR","reason":"Host or origin is not allowed"})
                 return
-            if urlparse(self.path).path != "/check":
+            path = urlparse(self.path).path
+            if path not in {"/check", "/chat", "/chat/mode"}:
                 self._send_json(404, {"status":"ERROR","reason":"Not found"})
                 return
             lengths = self.headers.get_all("Content-Length", [])
@@ -150,6 +178,48 @@ def make_handler(model, client, llm):
                 return
             if not isinstance(payload, dict):
                 self._send_json(400, {"status":"ERROR","reason":"Expected JSON object"})
+                return
+            if path == "/chat/mode":
+                mode = payload.get("mode")
+                if not isinstance(mode, str):
+                    self._send_json(400, {"detail":"mode must be 'real' or 'mock'"})
+                    return
+                try:
+                    mode = set_chat_mode(mode.strip().lower())
+                except ValueError as exc:
+                    self._send_json(400, {"detail":str(exc)})
+                    return
+                self._send_json(200, {"mode": mode})
+                return
+            if path == "/chat":
+                message = payload.get("message")
+                conversation_id = payload.get("conversation_id")
+                if not isinstance(message, str) or not message.strip() or len(message) > 10000:
+                    self._send_json(400, {"detail":"Provide a message between 1 and 10000 characters"})
+                    return
+                if conversation_id is not None and (not isinstance(conversation_id, str)
+                                                    or not conversation_id or len(conversation_id) > 128):
+                    self._send_json(400, {"detail":"Invalid conversation_id"})
+                    return
+                if not pending.acquire(blocking=False):
+                    self._send_json(429, {"detail":"Chat is busy; retry shortly"})
+                    return
+                try:
+                    result = handle_chat(message, conversation_id, model, client, llm, inference_lock)
+                except ValueError as exc:
+                    self._send_json(400, {"detail":str(exc)})
+                    return
+                except RuntimeError as exc:
+                    print(f"Chat failed: {exc}", file=sys.stderr)
+                    self._send_json(503, {"detail":str(exc)})
+                    return
+                except Exception as exc:
+                    print(f"Chat failed: {exc}", file=sys.stderr)
+                    self._send_json(503, {"detail":"Chat service unavailable"})
+                    return
+                finally:
+                    pending.release()
+                self._send_json(200, result)
                 return
             prompt, history = payload.get("prompt"), payload.get("history", [])
             if not isinstance(prompt, str) or not prompt.strip() or not valid_history(history):

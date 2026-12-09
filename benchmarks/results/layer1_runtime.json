@@ -1,0 +1,7 @@
+{
+  "n": 9052,
+  "device": "cuda",
+  "elapsed_seconds": 620.69,
+  "prompts_per_second": 14.58,
+  "threshold": 0.96
+}

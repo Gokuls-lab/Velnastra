@@ -1,0 +1,9 @@
+{
+  "collection": "prompt_firewall_final",
+  "points": 8386,
+  "reused": false,
+  "embedding_model": "BAAI/bge-large-en-v1.5",
+  "embedding_device": "cuda",
+  "build_seconds": 82.75,
+  "texts_per_second": 101.34
+}
